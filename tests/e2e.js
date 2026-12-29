@@ -26,7 +26,7 @@ async function person(name, opt = {}) {
   const c = await browser.newContext({ viewport: { width: 1200, height: 900 }, ...opt }), p = await c.newPage(); p.setDefaultTimeout(10000);
   // When a sign-in token changes, Firestore drops its stream and reconnects. That shows up as a 400 on the
   // stream channel plus a blocked connectivity probe. Real failures are caught by the response check below.
-  p.on('console', m => m.type() === 'error' && !/^Failed to load resource|google\.com\/images\/cleardot/.test(m.text()) && problems.push(name + ': ' + m.text())); p.on('response', async r => { if (r.status() >= 400 && !/\/(Listen|Write)\/channel\?.*RID=rpc/.test(r.url())) problems.push(`${name}: ${r.status()} ${r.url().slice(0, 160)} ${(await r.text().catch(() => '')).slice(0, 200)}`); }); p.on('pageerror', e => problems.push(name + ': ' + e.message)); p.on('dialog', d => d.accept());
+  p.on('console', m => m.type() === 'error' && !/^Failed to load resource|google\.com\/images\/cleardot/.test(m.text()) && problems.push(name + ': ' + m.text())); p.on('response', async r => { if (r.status() >= 400 && !(r.status() === 400 && /\/(Listen|Write)\/channel\?.*[?&]SID=/.test(r.url()))) problems.push(`${name}: ${r.status()} ${r.url().slice(0, 160)} ${(await r.text().catch(() => '')).slice(0, 200)}`); }); p.on('pageerror', e => problems.push(name + ': ' + e.message)); p.on('dialog', d => d.accept());
   p.who = name; pages.push(p); await p.goto(URL0); return p;
 }
 const step = async (n, f) => { await f(); console.log('ok   ' + n); };
