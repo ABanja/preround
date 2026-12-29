@@ -1,0 +1,218 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    // Posting, applying and messaging need a confirmed email address.
+    function confirmed() { return signed() && request.auth.token.email_verified == true; }
+    function self(uid) { return signed() && me() == uid; }
+    function admin() { return signed() && exists(/databases/$(database)/documents/admins/$(me())); }
+    function role() { return get(/databases/$(database)/documents/users/$(me())).data.role; }
+    function org(uid) { return get(/databases/$(database)/documents/orgs/$(uid)).data; }
+    function cycle() { return get(/databases/$(database)/documents/config/cycle).data; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function str(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function ranksOpen(id) {
+      return cycle().status == 'open' && cycle().id == id && request.time < cycle().deadline;
+    }
+
+    // Admins are added with scripts/make_admin.py, never from the site.
+    match /admins/{uid} { allow get: if self(uid); }
+
+    match /users/{uid} {
+      allow get: if self(uid) || admin();
+      allow create: if self(uid)
+        && request.resource.data.keys().hasOnly(['role', 'adult', 'createdAt'])
+        && request.resource.data.role in ['premed', 'org']
+        && request.resource.data.adult == true
+        && request.resource.data.createdAt == request.time;
+      allow delete: if self(uid);
+    }
+
+    match /premeds/{uid} {
+      function okProfile(p) {
+        return p.keys().hasOnly(['name', 'year', 'school', 'cert', 'avail', 'about'])
+          && p.keys().hasAll(['name', 'year', 'school', 'cert', 'avail', 'about'])
+          && str(p.name, 1, 80) && str(p.year, 1, 60) && str(p.school, 0, 100)
+          && str(p.cert, 0, 120) && str(p.avail, 1, 120) && str(p.about, 0, 1000);
+      }
+      allow get: if self(uid) || admin();
+      allow create, update: if self(uid) && role() == 'premed'
+        && request.resource.data.keys().hasOnly(['profile'])
+        && okProfile(request.resource.data.profile);
+      allow delete: if self(uid);
+    }
+
+    match /orgs/{uid} {
+      function okOrg(d) {
+        return d.keys().hasOnly(['name', 'kind', 'area', 'about', 'website', 'status'])
+          && str(d.name, 2, 100) && str(d.area, 2, 80) && str(d.about, 0, 1000)
+          && str(d.website, 0, 200) && (d.website == '' || d.website.matches('https?://.+'))
+          && d.kind in ['practice', 'physician', 'agency', 'volunteer'];
+      }
+      allow read: if resource.data.status == 'verified' || self(uid) || admin();
+      allow create: if self(uid) && role() == 'org'
+        && okOrg(request.resource.data) && request.resource.data.status == 'pending';
+      // Changing who you claim to be sends you back for review.
+      allow update: if (self(uid) && okOrg(request.resource.data)
+          && (request.resource.data.status == 'pending'
+            || !changed().hasAny(['status', 'name', 'kind', 'website'])))
+        || (admin() && changed().hasOnly(['status'])
+          && request.resource.data.status in ['verified', 'rejected', 'pending']);
+      allow delete: if self(uid);
+    }
+
+    // Contact details used only to check an organization is real.
+    match /orgPrivate/{uid} {
+      allow read: if self(uid) || admin();
+      allow create, update: if self(uid) && role() == 'org'
+        && request.resource.data.keys().hasOnly(['contact', 'phone', 'npi', 'email'])
+        && str(request.resource.data.contact, 1, 100) && str(request.resource.data.phone, 7, 30)
+        && str(request.resource.data.npi, 0, 10)
+        && request.resource.data.email == request.auth.token.email;
+      allow delete: if self(uid);
+    }
+
+    match /jobs/{id} {
+      function okJob(d) {
+        return d.keys().hasOnly(['orgId', 'orgName', 'orgArea', 'orgKind', 'role', 'type', 'pay',
+            'hours', 'start', 'text', 'status', 'cycle', 'openings', 'createdAt'])
+          && str(d.role, 2, 100) && str(d.hours, 1, 80) && str(d.start, 1, 80) && str(d.text, 10, 3000)
+          && d.openings is int && d.openings >= 1 && d.openings <= 50
+          && d.status in ['open', 'closed'] && d.pay is number
+          // Paid work must be paid; shadowing and volunteering are always free to do.
+          && ((d.type in ['Clinical', 'Office'] && d.pay > 0 && d.pay <= 500)
+            || (d.type == 'Shadowing' && d.pay == 0)
+            || (d.type == 'Volunteer' && d.pay == 0 && d.orgKind == 'volunteer'));
+      }
+      allow read: if resource.data.status == 'open' || (signed() && resource.data.orgId == me()) || admin();
+      allow create: if confirmed() && okJob(request.resource.data)
+        && request.resource.data.orgId == me()
+        && org(me()).status == 'verified'
+        && request.resource.data.orgName == org(me()).name
+        && request.resource.data.orgArea == org(me()).area
+        && request.resource.data.orgKind == org(me()).kind
+        && request.resource.data.status == 'open'
+        && request.resource.data.createdAt == request.time
+        && (request.resource.data.cycle == ''
+          || (request.resource.data.type in ['Clinical', 'Office'] && ranksOpen(request.resource.data.cycle)));
+      allow update: if (signed() && resource.data.orgId == me() && okJob(request.resource.data)
+          && changed().hasOnly(['role', 'pay', 'hours', 'start', 'text', 'status', 'openings'])
+          && (request.resource.data.status == 'closed' || org(me()).status == 'verified'))
+        || (admin() && changed().hasOnly(['status']) && request.resource.data.status == 'closed');
+      allow delete: if signed() && resource.data.orgId == me();
+    }
+
+    match /apps/{id} {
+      function job(jid) { return get(/databases/$(database)/documents/jobs/$(jid)).data; }
+      function party(d) { return signed() && (d.premedId == me() || d.orgId == me()); }
+      function moved(from, to) {
+        return resource.data.status in from && request.resource.data.status in to;
+      }
+      // Match listings can't be offered by hand until that match is published.
+      function canOffer() {
+        return resource.data.cycle == '' || cycle().id != resource.data.cycle || cycle().status == 'published';
+      }
+      allow read: if party(resource.data) || admin();
+      allow create: if confirmed()
+        && request.resource.data.keys().hasOnly(['jobId', 'premedId', 'orgId', 'role', 'orgName', 'cycle',
+          'profile', 'note', 'status', 'viaMatch', 'createdAt', 'updatedAt'])
+        && request.resource.data.premedId == me()
+        && id == request.resource.data.jobId + '_' + me()
+        && job(request.resource.data.jobId).status == 'open'
+        && request.resource.data.orgId == job(request.resource.data.jobId).orgId
+        && request.resource.data.role == job(request.resource.data.jobId).role
+        && request.resource.data.orgName == job(request.resource.data.jobId).orgName
+        && request.resource.data.cycle == job(request.resource.data.jobId).cycle
+        // The practice sees exactly the profile on file, not an edited copy.
+        && request.resource.data.profile == get(/databases/$(database)/documents/premeds/$(me())).data.profile
+        && str(request.resource.data.note, 0, 2000)
+        && request.resource.data.status == 'applied' && request.resource.data.viaMatch == false
+        && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+      allow update: if request.resource.data.updatedAt == request.time && (
+        (signed() && resource.data.premedId == me() && changed().hasOnly(['status', 'updatedAt'])
+          && (moved(['applied', 'interview', 'interviewed'], ['withdrawn'])
+            || moved(['offered'], ['accepted', 'turneddown'])))
+        || (signed() && resource.data.orgId == me() && changed().hasOnly(['status', 'updatedAt'])
+          && (moved(['applied'], ['interview', 'declined'])
+            || moved(['interview'], ['interviewed', 'declined'])
+            || moved(['interviewed'], ['declined'])
+            || (moved(['applied', 'interview', 'interviewed'], ['offered']) && canOffer())))
+        || (admin() && changed().hasOnly(['status', 'updatedAt', 'viaMatch'])
+          && request.resource.data.viaMatch == true && moved(['interviewed'], ['offered'])));
+      allow delete: if signed() && resource.data.premedId == me();
+
+      match /messages/{mid} {
+        function app() { return get(/databases/$(database)/documents/apps/$(id)).data; }
+        allow read: if party(app());
+        allow create: if confirmed() && party(app())
+          && !(app().status in ['declined', 'withdrawn'])
+          && request.resource.data.keys().hasOnly(['from', 'text', 'at'])
+          && request.resource.data.from == me() && str(request.resource.data.text, 1, 2000)
+          && request.resource.data.at == request.time;
+        allow delete: if signed() && app().premedId == me();
+      }
+    }
+
+    match /hours/{id} {
+      allow read: if signed() && (resource.data.premedId == me() || resource.data.orgId == me());
+      allow create: if confirmed()
+        && request.resource.data.keys().hasOnly(['premedId', 'premedName', 'orgId', 'orgName', 'date',
+          'type', 'hours', 'status', 'createdAt'])
+        && request.resource.data.premedId == me()
+        && request.resource.data.premedName
+          == get(/databases/$(database)/documents/premeds/$(me())).data.profile.name
+        && request.resource.data.date.matches('20[0-9]{2}-[01][0-9]-[0-3][0-9]')
+        && request.resource.data.type in ['Shadowing', 'Clinical volunteering', 'Paid clinical work']
+        && request.resource.data.hours is number
+        && request.resource.data.hours > 0 && request.resource.data.hours <= 24
+        && request.resource.data.createdAt == request.time
+        && ((request.resource.data.orgId == '' && request.resource.data.status == 'self'
+            && str(request.resource.data.orgName, 2, 100))
+          || (request.resource.data.status == 'waiting'
+            && org(request.resource.data.orgId).status == 'verified'
+            && request.resource.data.orgName == org(request.resource.data.orgId).name));
+      allow update: if signed() && resource.data.orgId == me() && resource.data.status == 'waiting'
+        && changed().hasOnly(['status']) && request.resource.data.status in ['verified', 'rejected'];
+      allow delete: if signed() && resource.data.premedId == me();
+    }
+
+    match /config/cycle {
+      allow get: if true;
+      allow create, update: if admin()
+        && request.resource.data.keys().hasOnly(['id', 'name', 'deadline', 'results', 'status'])
+        && str(request.resource.data.id, 1, 40) && request.resource.data.deadline is timestamp
+        && request.resource.data.status in ['open', 'published'];
+    }
+
+    // Rank lists are private: neither side ever sees the other's.
+    match /premedRanks/{uid} {
+      allow read: if self(uid) || admin();
+      allow create, update: if self(uid) && confirmed() && role() == 'premed'
+        && request.resource.data.keys().hasOnly(['cycle', 'list'])
+        && request.resource.data.list is list && request.resource.data.list.size() <= 50
+        && ranksOpen(request.resource.data.cycle);
+      allow delete: if self(uid);
+    }
+    match /jobRanks/{jobId} {
+      allow read: if admin() || (signed() && resource.data.orgId == me());
+      allow create, update: if confirmed()
+        && request.resource.data.keys().hasOnly(['cycle', 'orgId', 'list'])
+        && request.resource.data.orgId == me()
+        && get(/databases/$(database)/documents/jobs/$(jobId)).data.orgId == me()
+        && request.resource.data.list is list && request.resource.data.list.size() <= 200
+        && ranksOpen(request.resource.data.cycle);
+      allow delete: if signed() && resource.data.orgId == me();
+    }
+
+    match /reports/{id} {
+      allow create: if confirmed()
+        && request.resource.data.keys().hasOnly(['jobId', 'jobRole', 'orgName', 'uid', 'reason', 'at'])
+        && request.resource.data.uid == me() && str(request.resource.data.reason, 5, 1000)
+        && str(request.resource.data.jobRole, 0, 100) && str(request.resource.data.orgName, 0, 100)
+        && str(request.resource.data.jobId, 1, 100)
+        && request.resource.data.at == request.time;
+      allow read, delete: if admin();
+    }
+  }
+}
