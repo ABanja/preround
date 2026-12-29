@@ -40,7 +40,8 @@ const lookup = async email => (await (await fetch(`${AU}/identitytoolkit.googlea
 async function signUp(p, role) {
   const email = p.who + '@example.test';
   await act(p, 'Create account'); await fill(p, { email, pw: 'correct-horse-9' }); await p.selectOption('#role', role); await p.check('#adult');
-  await p.locator('form[data-f=auth] button.p').click(); await see(p, 'Confirm your email.');
+  await p.locator('form[data-f=auth] button.p').click(); await see(p, 'Confirm your email.'); await see(p, 'noreply@demo-preround.firebaseapp.com');
+  if (role === 'premed') await fits(p, 'confirm-' + p.who);
   p.uid = (await lookup(email)).localId;
 }
 async function confirmEmail(p) {

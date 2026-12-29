@@ -7,6 +7,7 @@ import { firebaseConfig } from './config.js';
 const local = location.hostname === '127.0.0.1' && new URLSearchParams(location.search).has('emu');
 const cfg = local ? { apiKey: 'demo', projectId: 'demo-preround' } : firebaseConfig;
 export const ready = !!cfg;
+export const sender = ready && `noreply@${cfg.projectId}.firebaseapp.com`;
 const app = ready && initializeApp(cfg);
 export const db = ready && F.getFirestore(app);
 export const auth = ready && U.initializeAuth(app, { persistence: [U.indexedDBLocalPersistence, U.browserLocalPersistence] });

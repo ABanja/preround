@@ -1,4 +1,4 @@
-import { ready, db, auth, F, U, ref, col, now, rows, where, watch } from './db.js';
+import { ready, sender, db, auth, F, U, ref, col, now, rows, where, watch } from './db.js';
 import { runMatch } from './match.js';
 
 const $ = i => document.getElementById(i);
@@ -124,7 +124,7 @@ function draw() {
   $('nav').innerHTML = tabs.length > 1 ? tabs.map(([t, l]) => `<button data-a="tab" data-v="${t}"${t === k ? ' aria-current="page"' : ''}>${l}</button>`).join('') : '';
   $('acct').innerHTML = !ready ? '' : S.user ? `<span>${h(S.user.email)}</span>${btn('out', '', 'Sign out')}` : btn('go', 'auth', 'Sign in') + btn('go', 'auth', 'Create account', '', 'data-s="premed"');
   const body = V[k](), big = k === 'browse' || k === 'applicants';
-  const nag = S.user && !S.user.emailVerified ? `<div class="note" ${big ? 'style="margin-top:20px"' : ''}><p><b>Confirm your email.</b> Open the link we sent to ${h(S.user.email)}. You need this to apply, post or message. Check spam if it’s missing.</p><div class="row">${btn('checked', '', 'I’ve confirmed it', 'p')}${btn('resend', '', 'Send it again')}</div></div>` : '';
+  const nag = S.user && !S.user.emailVerified ? `<div class="note" ${big ? 'style="margin-top:20px"' : ''}><p><b>Confirm your email.</b> Open the link we sent to ${h(S.user.email)}. You need this to apply, post or message.</p><p><b>Not in your inbox? Look in Spam or Junk</b> for a message from ${h(sender)}. Mark it as not spam, then open the link.</p><div class="row">${btn('checked', '', 'I’ve confirmed it', 'p')}${btn('resend', '', 'Send it again')}</div></div>` : '';
   $('main').innerHTML = big ? body + nag : nag + body;
   $('hero').className = big ? 'big' : ''; $('hero').innerHTML = `<div class="w"><div class="tx"><h1>${H[0]}</h1><p>${H[1]}</p></div>${big ? ART : ''}</div>`;
   dialog();
@@ -146,8 +146,8 @@ const A = {
   tab: go, go: (v, b) => { S.dlg = null; if (v === 'browse') { S.f.t = b.dataset.s; S.f.q = ''; } if (v === 'auth') { S.authMode = b.dataset.s ? 'up' : 'in'; if (b.dataset.s) S.d.role = b.dataset.s; } go(v); },
   open: v => { S.dlg = v; clear('note', 'why'); history.pushState(null, '', '#job/' + v); }, close: () => $('dlg').close(),
   mode: v => { S.authMode = v; }, out: async () => { await U.signOut(auth); go('browse'); },
-  reset: async () => { if (!get('email')) return toast('Type your email first'); await U.sendPasswordResetEmail(auth, get('email')).catch(e => { if (e.code !== 'auth/user-not-found') throw e; }); toast('If that account exists, a reset link is on its way'); },
-  resend: async () => { await U.sendEmailVerification(S.user); toast('Sent'); },
+  reset: async () => { if (!get('email')) return toast('Type your email first'); await U.sendPasswordResetEmail(auth, get('email')).catch(e => { if (e.code !== 'auth/user-not-found') throw e; }); toast('If that account exists, a reset link is on its way. Check Spam too.'); },
+  resend: async () => { await U.sendEmailVerification(S.user); toast('Sent. Check Spam too.'); },
   checked: async () => { await S.user.reload(); if (!S.user.emailVerified) return toast('Not confirmed yet'); await S.user.getIdToken(true); toast('Email confirmed'); },
   stat: async (v, b) => { const s = b.dataset.s; if (['withdrawn', 'declined', 'turneddown'].includes(s) && !confirm('This can’t be undone. Continue?')) return; await setApp(v, s); toast(STATUS[s]); },
   rank: async (v, b) => { const k = b.dataset.k, a = b.dataset.s; let l = [...lists(k)[0]]; const i = l.indexOf(v);
