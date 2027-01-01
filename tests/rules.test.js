@@ -154,7 +154,22 @@ test('rank lists are secret and close at the deadline', async () => {
   await no(setDoc(M, l)); await no(setDoc(J, k));
 });
 
+test('a removed org cannot message, offer or verify hours', async () => {
+  await seed(async d => {
+    await setDoc(doc(d, 'apps/j_maya'), app()); await updateDoc(doc(d, 'orgs/lark'), { status: 'rejected' });
+    await setDoc(doc(d, 'hours/h1'), { premedId: 'maya', premedName: 'Maya', orgId: 'lark', orgName: 'Larkspur', date: '2026-12-15', type: 'Shadowing', hours: 4, status: 'waiting', createdAt: now() });
+  });
+  const L = db('lark'), a = doc(L, 'apps/j_maya'), say = u => addDoc(collection(db(u), 'apps/j_maya/messages'), { from: u, text: 'Hi', at: now() });
+  const blocked = async () => { await no(say('lark')); await no(st(a, 'interview')); await no(st(a, 'offered')); await no(updateDoc(doc(L, 'hours/h1'), { status: 'verified' })); };
+  await blocked();
+  // Sending the profile back for review must not lift the block.
+  await yes(updateDoc(doc(L, 'orgs/lark'), { status: 'pending' })); await blocked();
+  await yes(say('maya')); await yes(st(a, 'declined'));
+});
+
 test('reports reach admins only', async () => {
-  const r = await yes(addDoc(collection(db('maya'), 'reports'), { jobId: 'j', jobRole: 'MA', orgName: 'Larkspur', uid: 'maya', reason: 'Asks for a fee', at: now() }));
+  const rep = (o = {}) => addDoc(collection(db('maya'), 'reports'), { jobId: 'j', jobRole: 'Medical assistant', orgName: 'Larkspur', uid: 'maya', reason: 'Asks for a fee', at: now(), ...o });
+  await no(rep({ jobRole: 'Another listing' })); await no(rep({ orgName: 'Bayberry' })); await no(rep({ jobId: 'missing' }));
+  const r = await yes(rep());
   await no(getDoc(doc(db('lark'), r.path))); await yes(getDoc(doc(db('root'), r.path))); await yes(deleteDoc(doc(db('root'), r.path)));
 });

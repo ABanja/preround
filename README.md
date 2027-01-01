@@ -11,7 +11,7 @@ A listing service that connects premeds with practices, physicians and hiring or
 - `firestore.rules` decides who can read or change what. The browser is never trusted. **Pushing doesn't deploy rules;** run `python scripts/setup.py --rules` after changing them.
 - `site/js/match.js` is the match: applicant-proposing deferred acceptance.
 
-The values in `site/js/config.js` identify the Firebase project. They're public by design and aren't secrets.
+The values in `site/js/config.js` identify the Firebase project. They're public by design and aren't secrets. In Google Cloud, the key only accepts requests from `abanja.github.io` and `preround-4791.firebaseapp.com`, and only for Firestore, Identity Toolkit and Token Service. If you add a custom domain, add it to the key's website list and to Firebase's authorized domains, or sign-in will stop working.
 
 ## Set up
 
