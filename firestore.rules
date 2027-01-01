@@ -9,6 +9,8 @@ service cloud.firestore {
     function admin() { return signed() && exists(/databases/$(database)/documents/admins/$(me())); }
     function role() { return get(/databases/$(database)/documents/users/$(me())).data.role; }
     function org(uid) { return get(/databases/$(database)/documents/orgs/$(uid)).data; }
+    // False once an admin removes an organization, or while a change is being reviewed.
+    function verifiedOrg() { return org(me()).status == 'verified'; }
     function cycle() { return get(/databases/$(database)/documents/config/cycle).data; }
     function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
     function str(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
@@ -134,10 +136,11 @@ service cloud.firestore {
           && (moved(['applied', 'interview', 'interviewed'], ['withdrawn'])
             || moved(['offered'], ['accepted', 'turneddown'])))
         || (signed() && resource.data.orgId == me() && changed().hasOnly(['status', 'updatedAt'])
-          && (moved(['applied'], ['interview', 'declined'])
-            || moved(['interview'], ['interviewed', 'declined'])
-            || moved(['interviewed'], ['declined'])
-            || (moved(['applied', 'interview', 'interviewed'], ['offered']) && canOffer())))
+          // Declining always works; anything that leads a student on needs a verified organization.
+          && (moved(['applied', 'interview', 'interviewed'], ['declined'])
+            || (verifiedOrg() && moved(['applied'], ['interview']))
+            || (verifiedOrg() && moved(['interview'], ['interviewed']))
+            || (verifiedOrg() && moved(['applied', 'interview', 'interviewed'], ['offered']) && canOffer())))
         || (admin() && changed().hasOnly(['status', 'updatedAt', 'viaMatch'])
           && request.resource.data.viaMatch == true && moved(['interviewed'], ['offered'])));
       allow delete: if signed() && resource.data.premedId == me();
@@ -146,6 +149,7 @@ service cloud.firestore {
         function app() { return get(/databases/$(database)/documents/apps/$(id)).data; }
         allow read: if party(app());
         allow create: if confirmed() && party(app())
+          && (app().premedId == me() || verifiedOrg())
           && !(app().status in ['declined', 'withdrawn'])
           && request.resource.data.keys().hasOnly(['from', 'text', 'at'])
           && request.resource.data.from == me() && str(request.resource.data.text, 1, 2000)
@@ -173,6 +177,7 @@ service cloud.firestore {
             && org(request.resource.data.orgId).status == 'verified'
             && request.resource.data.orgName == org(request.resource.data.orgId).name));
       allow update: if signed() && resource.data.orgId == me() && resource.data.status == 'waiting'
+        && verifiedOrg()
         && changed().hasOnly(['status']) && request.resource.data.status in ['verified', 'rejected'];
       allow delete: if signed() && resource.data.premedId == me();
     }
@@ -206,11 +211,14 @@ service cloud.firestore {
     }
 
     match /reports/{id} {
+      function reported() { return get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data; }
       allow create: if confirmed()
         && request.resource.data.keys().hasOnly(['jobId', 'jobRole', 'orgName', 'uid', 'reason', 'at'])
         && request.resource.data.uid == me() && str(request.resource.data.reason, 5, 1000)
-        && str(request.resource.data.jobRole, 0, 100) && str(request.resource.data.orgName, 0, 100)
         && str(request.resource.data.jobId, 1, 100)
+        // Names must be the real listing's, so a report can't trick an admin into closing another one.
+        && request.resource.data.jobRole == reported().role
+        && request.resource.data.orgName == reported().orgName
         && request.resource.data.at == request.time;
       allow read, delete: if admin();
     }
